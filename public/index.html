@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Task Board</title>
+<style>
+  body { font-family: sans-serif; margin: 20px; }
+  input, button, select { padding: 8px; margin: 4px; }
+  #columns { display: flex; gap: 12px; flex-wrap: wrap; }
+  .column { flex: 1; min-width: 200px; min-height: 250px; background: #eee; padding: 10px; border-radius: 8px; }
+  .task { background: white; padding: 10px; margin: 6px 0; border-radius: 6px; cursor: grab; display: flex; justify-content: space-between; }
+  #note { position: fixed; bottom: 16px; right: 16px; background: #222; color: white; padding: 10px; display: none; }
+</style>
+</head>
+<body>
+<h2>Task Board</h2>
+<div id="auth">
+  <input id="name" placeholder="Name (signup only)"><input id="email" placeholder="Email">
+  <input id="password" type="password" placeholder="Password (8+)">
+  <button onclick="sign('login')">Log in</button><button onclick="sign('signup')">Sign up</button>
+</div>
+<div id="app" hidden>
+  <select id="boards" onchange="openBoard()"></select>
+  <input id="boardTitle" placeholder="New board"><button onclick="addBoard()">Create</button>
+  <input id="memberEmail" placeholder="Member email"><button onclick="addMember()">Add member</button><br>
+  <input id="taskTitle" placeholder="New task"><button onclick="addTask()">Add task</button>
+  <div id="columns">
+    <div class="column" data-status="todo"><h3>To do</h3></div>
+    <div class="column" data-status="doing"><h3>Doing</h3></div>
+    <div class="column" data-status="done"><h3>Done</h3></div>
+  </div>
+</div>
+<div id="note"></div>
+<script src="/socket.io/socket.io.js"></script>
+<script>
+let token, socket;
+const $ = (id) => document.getElementById(id);
+const board = () => $('boards').value;
+
+async function api(url, method = 'GET', body) {
+  const res = await fetch('/api' + url, { method, body: body && JSON.stringify(body),
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token } });
+  const data = await res.json();
+  if (!res.ok) { alert(data.error); throw new Error(data.error); }
+  return data;
+}
+async function sign(type) {
+  ({ token } = await api('/' + type, 'POST', { name: $('name').value, email: $('email').value, password: $('password').value }));
+  $('auth').hidden = true; $('app').hidden = false;
+  socket = io({ auth: { token } });
+  socket.on('connect', () => board() && socket.emit('join', board()));
+  socket.on('changed', (message) => {
+    $('note').textContent = message; $('note').style.display = 'block';
+    setTimeout(() => $('note').style.display = 'none', 3000);
+    loadTasks();
+  });
+  loadBoards();
+}
+async function loadBoards(selected) {
+  const boards = await api('/boards');
+  $('boards').replaceChildren(...boards.map((b) => new Option(b.title, b.id)));
+  if (selected) $('boards').value = selected;
+  openBoard();
+}
+function openBoard() { if (board()) { socket.emit('join', board()); loadTasks(); } }
+async function addBoard() {
+  const { id } = await api('/boards', 'POST', { title: $('boardTitle').value });
+  $('boardTitle').value = ''; loadBoards(id);
+}
+async function addMember() {
+  await api(`/boards/${board()}/members`, 'POST', { email: $('memberEmail').value });
+  alert('Member added. They should log in again or refresh to see the board.');
+}
+async function addTask() {
+  if (!board()) return alert('Create a board first');
+  await api(`/boards/${board()}/tasks`, 'POST', { title: $('taskTitle').value });
+  $('taskTitle').value = ''; loadTasks();
+}
+async function loadTasks() {
+  const tasks = await api(`/boards/${board()}/tasks`);
+  document.querySelectorAll('.task').forEach((el) => el.remove());
+  for (const t of tasks) {
+    const el = document.createElement('div');
+    el.className = 'task'; el.draggable = true; el.textContent = t.title;
+    el.ondragstart = (e) => e.dataTransfer.setData('text', t.id);
+    const del = document.createElement('button');
+    del.textContent = 'x';
+    del.onclick = async () => { await api(`/boards/${board()}/tasks/${t.id}`, 'DELETE'); loadTasks(); };
+    el.append(del);
+    document.querySelector(`[data-status="${t.status}"]`).append(el);
+  }
+}
+document.querySelectorAll('.column').forEach((col) => {
+  col.ondragover = (e) => e.preventDefault();
+  col.ondrop = async (e) => {
+    e.preventDefault();
+    await api(`/boards/${board()}/tasks/${e.dataTransfer.getData('text')}`, 'PATCH', { status: col.dataset.status });
+    loadTasks();
+  };
+});
+</script>
+</body>
+</html>
